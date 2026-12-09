@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -16,8 +17,14 @@ public interface IWallpaperService
     Task<string?> DownloadWallpaperAsync(string id, string imageUrl, CancellationToken cancellationToken = default);
     bool SetDesktopWallpaper(string filePath, string mode = "Span");
     bool SetDesktopWallpaperForMonitor(int monitorIndex, string filePath);
+    bool SetDesktopWallpapersPerMonitor(IReadOnlyDictionary<int, string> pathsByMonitor, string? fallbackPath = null);
+    int GetMonitorCount();
+    IReadOnlyList<string> GetMonitorLabels();
+    List<string> GetCachedImagePaths();
     void PruneCache(int maxWallpapers, string? currentWallpaperPath);
+    void PruneCache(int maxWallpapers, ISet<string> preservedPaths);
     void ClearCache(string? currentWallpaperPath);
+    void ClearCache(ISet<string> preservedPaths);
     void OpenCacheFolder();
     int GetCachedCount();
 }
@@ -164,7 +171,7 @@ public class WallpaperService : IWallpaperService
         [return: MarshalAs(UnmanagedType.U4)]
         uint GetMonitorDevicePathCount();
 
-        void GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string monitorID, out IntPtr rect);
+        void GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string monitorID, out NativeRect rect);
 
         void SetBackgroundColor(uint color);
         uint GetBackgroundColor();
@@ -183,6 +190,15 @@ public class WallpaperService : IWallpaperService
         bool Enable();
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
     public enum DesktopWallpaperPosition
     {
         Center = 0,
@@ -191,6 +207,77 @@ public class WallpaperService : IWallpaperService
         Fit = 3,
         Fill = 4,
         Span = 5
+    }
+
+    private static List<(string Id, NativeRect Rect)> GetActiveMonitors(IDesktopWallpaper desktopWallpaper)
+    {
+        var result = new List<(string Id, NativeRect Rect)>();
+        uint count = desktopWallpaper.GetMonitorDevicePathCount();
+        for (uint i = 0; i < count; i++)
+        {
+            try
+            {
+                string id = desktopWallpaper.GetMonitorDevicePathAt(i);
+                if (string.IsNullOrEmpty(id)) continue;
+                desktopWallpaper.GetMonitorRECT(id, out var rect);
+                if (rect.Right > rect.Left && rect.Bottom > rect.Top)
+                {
+                    result.Add((id, rect));
+                }
+            }
+            catch
+            {
+                // Skip disconnected or inactive phantom monitor paths returned by IDesktopWallpaper
+            }
+        }
+        return result;
+    }
+
+    public int GetMonitorCount()
+    {
+        IDesktopWallpaper? desktopWallpaper = null;
+        try
+        {
+            desktopWallpaper = (IDesktopWallpaper)new DesktopWallpaperCoClass();
+            return Math.Max(1, GetActiveMonitors(desktopWallpaper).Count);
+        }
+        catch
+        {
+            return Math.Max(1, System.Windows.Forms.Screen.AllScreens.Length);
+        }
+        finally
+        {
+            if (desktopWallpaper != null) Marshal.ReleaseComObject(desktopWallpaper);
+        }
+    }
+
+    public IReadOnlyList<string> GetMonitorLabels()
+    {
+        IDesktopWallpaper? desktopWallpaper = null;
+        try
+        {
+            desktopWallpaper = (IDesktopWallpaper)new DesktopWallpaperCoClass();
+            var active = GetActiveMonitors(desktopWallpaper);
+            if (active.Count > 0)
+            {
+                var labels = new List<string>(active.Count);
+                for (int i = 0; i < active.Count; i++)
+                {
+                    var r = active[i].Rect;
+                    bool isPrimary = r.Left == 0 && r.Top == 0;
+                    labels.Add($"Monitor {i + 1}: {r.Right - r.Left}x{r.Bottom - r.Top}{(isPrimary ? " (Utama)" : "")}");
+                }
+                return labels;
+            }
+        }
+        catch { }
+        finally
+        {
+            if (desktopWallpaper != null) Marshal.ReleaseComObject(desktopWallpaper);
+        }
+
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        return screens.Select((s, i) => $"Monitor {i + 1}: {s.Bounds.Width}x{s.Bounds.Height}{(s.Primary ? " (Utama)" : "")}").ToList();
     }
 
     public bool SetDesktopWallpaper(string filePath, string mode = "Span")
@@ -203,13 +290,18 @@ public class WallpaperService : IWallpaperService
                 return false;
             }
 
+            if (mode.Equals("PrimaryOnly", StringComparison.OrdinalIgnoreCase))
+            {
+                return SetDesktopWallpaperForMonitor(0, filePath);
+            }
+
             // Attempt via IDesktopWallpaper COM interface
             IDesktopWallpaper? desktopWallpaper = null;
             try
             {
                 desktopWallpaper = (IDesktopWallpaper)new DesktopWallpaperCoClass();
-                var position = mode.Equals("Span", StringComparison.OrdinalIgnoreCase) 
-                    ? DesktopWallpaperPosition.Span 
+                var position = mode.Equals("Span", StringComparison.OrdinalIgnoreCase)
+                    ? DesktopWallpaperPosition.Span
                     : DesktopWallpaperPosition.Fill;
 
                 desktopWallpaper.SetPosition(position);
@@ -272,25 +364,46 @@ public class WallpaperService : IWallpaperService
 
     public bool SetDesktopWallpaperForMonitor(int monitorIndex, string filePath)
     {
+        return SetDesktopWallpapersPerMonitor(new Dictionary<int, string> { [monitorIndex] = filePath }, null);
+    }
+
+    public bool SetDesktopWallpapersPerMonitor(IReadOnlyDictionary<int, string> pathsByMonitor, string? fallbackPath = null)
+    {
         IDesktopWallpaper? desktopWallpaper = null;
         try
         {
-            if (!File.Exists(filePath)) return false;
             desktopWallpaper = (IDesktopWallpaper)new DesktopWallpaperCoClass();
-            uint count = desktopWallpaper.GetMonitorDevicePathCount();
-            if (monitorIndex >= 0 && monitorIndex < count)
+            var activeMonitors = GetActiveMonitors(desktopWallpaper);
+            if (activeMonitors.Count == 0) return false;
+
+            desktopWallpaper.SetPosition(DesktopWallpaperPosition.Fill);
+            bool anySuccess = false;
+
+            for (int i = 0; i < activeMonitors.Count; i++)
             {
-                string monitorId = desktopWallpaper.GetMonitorDevicePathAt((uint)monitorIndex);
-                desktopWallpaper.SetPosition(DesktopWallpaperPosition.Fill);
-                desktopWallpaper.SetWallpaper(monitorId, filePath);
-                Logger.Info($"Set wallpaper for monitor {monitorIndex} ({monitorId}): {Path.GetFileName(filePath)}");
-                return true;
+                string? targetPath = pathsByMonitor.TryGetValue(i, out var p) ? p : fallbackPath;
+                if (string.IsNullOrEmpty(targetPath) || !File.Exists(targetPath))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    desktopWallpaper.SetWallpaper(activeMonitors[i].Id, targetPath);
+                    Logger.Info($"Set wallpaper for monitor {i} ({activeMonitors[i].Id}): {Path.GetFileName(targetPath)}");
+                    anySuccess = true;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn($"Failed to set wallpaper for monitor {i}: {ex.Message}");
+                }
             }
-            return false;
+
+            return anySuccess;
         }
         catch (Exception ex)
         {
-            Logger.Error($"Failed to set wallpaper for monitor {monitorIndex}: {ex.Message}");
+            Logger.Error($"Failed to set per-monitor wallpapers: {ex.Message}");
             return false;
         }
         finally
@@ -299,7 +412,34 @@ public class WallpaperService : IWallpaperService
         }
     }
 
+    public List<string> GetCachedImagePaths()
+    {
+        try
+        {
+            if (!Directory.Exists(CacheDirectory)) return new List<string>();
+            return new DirectoryInfo(CacheDirectory)
+                .GetFiles("wallhaven-*.*")
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .Select(f => f.FullName)
+                .ToList();
+        }
+        catch
+        {
+            return new List<string>();
+        }
+    }
+
     public void PruneCache(int maxWallpapers, string? currentWallpaperPath)
+    {
+        var preserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(currentWallpaperPath))
+        {
+            preserved.Add(currentWallpaperPath);
+        }
+        PruneCache(maxWallpapers, preserved);
+    }
+
+    public void PruneCache(int maxWallpapers, ISet<string> preservedPaths)
     {
         try
         {
@@ -321,9 +461,7 @@ public class WallpaperService : IWallpaperService
             {
                 if (deleted >= toDelete) break;
 
-                // Never delete the currently active wallpaper!
-                if (!string.IsNullOrEmpty(currentWallpaperPath) &&
-                    string.Equals(file.FullName, currentWallpaperPath, StringComparison.OrdinalIgnoreCase))
+                if (preservedPaths.Contains(file.FullName))
                 {
                     continue;
                 }
@@ -348,6 +486,16 @@ public class WallpaperService : IWallpaperService
 
     public void ClearCache(string? currentWallpaperPath)
     {
+        var preserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(currentWallpaperPath))
+        {
+            preserved.Add(currentWallpaperPath);
+        }
+        ClearCache(preserved);
+    }
+
+    public void ClearCache(ISet<string> preservedPaths)
+    {
         try
         {
             if (!Directory.Exists(CacheDirectory)) return;
@@ -358,8 +506,7 @@ public class WallpaperService : IWallpaperService
 
             foreach (var file in files)
             {
-                if (!string.IsNullOrEmpty(currentWallpaperPath) &&
-                    string.Equals(file.FullName, currentWallpaperPath, StringComparison.OrdinalIgnoreCase))
+                if (preservedPaths.Contains(file.FullName))
                 {
                     continue; // Skip current
                 }

@@ -138,6 +138,109 @@ public class WallpaperRotatorEngine
         return await TriggerRotationAsync(true);
     }
 
+    public async Task<bool> RotateSingleMonitorAsync(int monitorIndex)
+    {
+        return await RotateMonitorsAsync(new[] { monitorIndex }, manualTrigger: true);
+    }
+
+    public async Task SetMultiMonitorModeAsync(string mode)
+    {
+        if (string.IsNullOrWhiteSpace(mode)) return;
+        _configService.Config.MultiMonitorMode = mode;
+        _configService.SaveConfig();
+
+        int monitorCount = _wallpaperService.GetMonitorCount();
+        if (mode.Equals("PerMonitor", StringComparison.OrdinalIgnoreCase) && monitorCount > 1)
+        {
+            var pathsByMonitor = new Dictionary<int, string>();
+            var usedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            string? primaryPath = _configService.State.MonitorWallpaperPaths.TryGetValue("0", out var p0) && File.Exists(p0)
+                ? p0
+                : _configService.State.CurrentWallpaperPath;
+            if (!string.IsNullOrEmpty(primaryPath) && File.Exists(primaryPath))
+            {
+                pathsByMonitor[0] = primaryPath;
+                usedPaths.Add(primaryPath);
+                _configService.State.MonitorWallpaperPaths["0"] = primaryPath;
+                if (!_configService.State.MonitorWallpaperIds.ContainsKey("0") && !string.IsNullOrEmpty(_configService.State.CurrentWallpaperId))
+                {
+                    _configService.State.MonitorWallpaperIds["0"] = _configService.State.CurrentWallpaperId;
+                }
+            }
+
+            var cachedPaths = _wallpaperService.GetCachedImagePaths();
+            var missingIndices = new List<int>();
+            for (int i = 0; i < monitorCount; i++)
+            {
+                if (pathsByMonitor.ContainsKey(i)) continue;
+                string key = i.ToString();
+                if (_configService.State.MonitorWallpaperPaths.TryGetValue(key, out var existing) &&
+                    File.Exists(existing) &&
+                    !usedPaths.Contains(existing))
+                {
+                    pathsByMonitor[i] = existing;
+                    usedPaths.Add(existing);
+                    continue;
+                }
+
+                string? distinctCached = cachedPaths.FirstOrDefault(c => !usedPaths.Contains(c));
+                if (distinctCached != null)
+                {
+                    pathsByMonitor[i] = distinctCached;
+                    usedPaths.Add(distinctCached);
+                    _configService.State.MonitorWallpaperPaths[key] = distinctCached;
+                    _configService.State.MonitorWallpaperIds[key] = ExtractWallpaperIdFromPath(distinctCached);
+                }
+                else
+                {
+                    missingIndices.Add(i);
+                }
+            }
+
+            if (pathsByMonitor.Count > 0)
+            {
+                _wallpaperService.SetDesktopWallpapersPerMonitor(pathsByMonitor);
+                _configService.SaveState();
+            }
+
+            if (missingIndices.Count > 0)
+            {
+                await RotateMonitorsAsync(missingIndices, manualTrigger: true);
+            }
+        }
+        else if (!string.IsNullOrEmpty(_configService.State.CurrentWallpaperPath) &&
+                 File.Exists(_configService.State.CurrentWallpaperPath))
+        {
+            _wallpaperService.SetDesktopWallpaper(_configService.State.CurrentWallpaperPath, mode);
+        }
+    }
+
+    public HashSet<string> GetPreservedWallpaperPaths()
+    {
+        var preserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(_configService.State.CurrentWallpaperPath))
+        {
+            preserved.Add(_configService.State.CurrentWallpaperPath);
+        }
+        foreach (var path in _configService.State.MonitorWallpaperPaths.Values)
+        {
+            if (!string.IsNullOrEmpty(path))
+            {
+                preserved.Add(path);
+            }
+        }
+        return preserved;
+    }
+
+    private static string ExtractWallpaperIdFromPath(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path);
+        return name.StartsWith("wallhaven-", StringComparison.OrdinalIgnoreCase)
+            ? name.Substring("wallhaven-".Length)
+            : name;
+    }
+
     public void UpdateInterval(int minutes)
     {
         _configService.Config.IntervalMinutes = Math.Max(1, minutes);
@@ -213,6 +316,16 @@ public class WallpaperRotatorEngine
 
     private async Task<bool> TriggerRotationAsync(bool manualTrigger)
     {
+        int monitorCount = _wallpaperService.GetMonitorCount();
+        if (_configService.Config.MultiMonitorMode.Equals("PerMonitor", StringComparison.OrdinalIgnoreCase) && monitorCount > 1)
+        {
+            return await RotateMonitorsAsync(Enumerable.Range(0, monitorCount).ToList(), manualTrigger);
+        }
+        return await RotateMonitorsAsync(null, manualTrigger);
+    }
+
+    private async Task<bool> RotateMonitorsAsync(IReadOnlyList<int>? targetMonitorIndices, bool manualTrigger)
+    {
         if (!await _rotationLock.WaitAsync(0))
         {
             Logger.Info("Rotation already in progress. Skipping.");
@@ -224,9 +337,134 @@ public class WallpaperRotatorEngine
         try
         {
             SetStatus("Searching Wallhaven...");
-            var items = await _wallhavenService.SearchWallpapersAsync(_configService.Config);
 
-            if (items == null || items.Count == 0)
+            if (targetMonitorIndices == null || targetMonitorIndices.Count == 0)
+            {
+                var items = await _wallhavenService.SearchWallpapersAsync(_configService.Config);
+
+                if (items == null || items.Count == 0)
+                {
+                    SetStatus("Connection failed");
+                    ErrorOccurred?.Invoke("Failed to fetch wallpapers from Wallhaven. Retrying next cycle.");
+                    ResetCountdown(triggerIfExpired: false);
+                    return false;
+                }
+
+                var usedSet = new HashSet<string>(_configService.State.UsedWallpaperIds);
+                var candidates = items.Where(i => !usedSet.Contains(i.Id)).ToList();
+
+                if (candidates.Count == 0)
+                {
+                    Logger.Info("All returned items have been used previously. Reusing items...");
+                    candidates = items.Where(i => i.Id != _configService.State.CurrentWallpaperId).ToList();
+                    if (candidates.Count == 0)
+                    {
+                        candidates = items;
+                    }
+                }
+
+                WallhavenItem selectedItem;
+                if (_configService.Config.Random)
+                {
+                    var rand = new Random();
+                    selectedItem = candidates[rand.Next(candidates.Count)];
+                }
+                else
+                {
+                    selectedItem = candidates[0];
+                }
+
+                Logger.Info($"Selected wallpaper: {selectedItem.Id} ({selectedItem.Resolution})");
+
+                SetStatus("Downloading...");
+                var downloadedPath = await _wallpaperService.DownloadWallpaperAsync(selectedItem.Id, selectedItem.Path);
+
+                if (string.IsNullOrEmpty(downloadedPath) || !File.Exists(downloadedPath))
+                {
+                    SetStatus("Download failed");
+                    ErrorOccurred?.Invoke($"Failed to download wallpaper {selectedItem.Id}. Retrying next cycle.");
+                    ResetCountdown(triggerIfExpired: false);
+                    return false;
+                }
+
+                SetStatus("Applying wallpaper...");
+                bool applied = _wallpaperService.SetDesktopWallpaper(downloadedPath, _configService.Config.MultiMonitorMode);
+
+                if (!applied)
+                {
+                    SetStatus("Apply failed");
+                    ErrorOccurred?.Invoke("Failed to set desktop wallpaper via Windows API.");
+                    ResetCountdown(triggerIfExpired: false);
+                    return false;
+                }
+
+                _configService.State.AddUsedId(selectedItem.Id);
+                _configService.State.CurrentWallpaperId = selectedItem.Id;
+                _configService.State.CurrentWallpaperPath = downloadedPath;
+                _configService.State.CurrentResolution = selectedItem.Resolution;
+                _configService.State.LastChanged = DateTime.Now;
+                _configService.SaveState();
+                _lastRotationAttempt = null;
+
+                _wallpaperService.PruneCache(_configService.Config.MaxCachedWallpapers, GetPreservedWallpaperPaths());
+
+                ResetCountdown(triggerIfExpired: false);
+                SetStatus(_configService.State.IsPaused ? "Paused" : "Running");
+                WallpaperChanged?.Invoke(selectedItem, downloadedPath);
+                Logger.Info($"Wallpaper successfully rotated to {selectedItem.Id}");
+                return true;
+            }
+
+            // PerMonitor ("Individu") path: fetch distinct wallpapers per monitor
+            var cachedPools = new Dictionary<string, List<WallhavenItem>>(StringComparer.OrdinalIgnoreCase);
+            var batchPickedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var targetSet = new HashSet<int>(targetMonitorIndices);
+
+            foreach (var kv in _configService.State.MonitorWallpaperIds)
+            {
+                if (int.TryParse(kv.Key, out int existingIdx) && !targetSet.Contains(existingIdx) && !string.IsNullOrEmpty(kv.Value))
+                {
+                    batchPickedIds.Add(kv.Value);
+                }
+            }
+
+            var usedIds = new HashSet<string>(_configService.State.UsedWallpaperIds, StringComparer.OrdinalIgnoreCase);
+            var assignedItems = new List<(int MonitorIndex, WallhavenItem Item)>();
+            var randPerMon = new Random();
+
+            foreach (int monitorIdx in targetMonitorIndices)
+            {
+                string effectiveQuery = _configService.Config.MonitorQueries.TryGetValue(monitorIdx.ToString(), out var customQ) &&
+                                        !string.IsNullOrWhiteSpace(customQ)
+                    ? customQ.Trim()
+                    : _configService.Config.Query;
+
+                if (!cachedPools.TryGetValue(effectiveQuery, out var items))
+                {
+                    var queryConfig = _configService.Config.Clone();
+                    queryConfig.Query = effectiveQuery;
+                    items = await _wallhavenService.SearchWallpapersAsync(queryConfig) ?? new List<WallhavenItem>();
+                    cachedPools[effectiveQuery] = items;
+                }
+
+                if (items.Count == 0) continue;
+
+                var pool = items.Where(i => !usedIds.Contains(i.Id) && !batchPickedIds.Contains(i.Id)).ToList();
+                if (pool.Count == 0)
+                {
+                    pool = items.Where(i => !batchPickedIds.Contains(i.Id)).ToList();
+                }
+                if (pool.Count == 0)
+                {
+                    pool = items;
+                }
+
+                var chosen = _configService.Config.Random ? pool[randPerMon.Next(pool.Count)] : pool[0];
+                batchPickedIds.Add(chosen.Id);
+                assignedItems.Add((monitorIdx, chosen));
+            }
+
+            if (assignedItems.Count == 0)
             {
                 SetStatus("Connection failed");
                 ErrorOccurred?.Invoke("Failed to fetch wallpapers from Wallhaven. Retrying next cycle.");
@@ -234,76 +472,72 @@ public class WallpaperRotatorEngine
                 return false;
             }
 
-            // Filter out recently used wallpapers
-            var usedSet = new HashSet<string>(_configService.State.UsedWallpaperIds);
-            var candidates = items.Where(i => !usedSet.Contains(i.Id)).ToList();
-
-            // If all candidates in current page were used, fallback to any item not matching current
-            if (candidates.Count == 0)
+            var pathsToApply = new Dictionary<int, string>();
+            var appliedRecords = new List<(int MonitorIndex, WallhavenItem Item, string Path)>();
+            foreach (var (monitorIdx, item) in assignedItems)
             {
-                Logger.Info("All returned items have been used previously. Reusing items...");
-                candidates = items.Where(i => i.Id != _configService.State.CurrentWallpaperId).ToList();
-                if (candidates.Count == 0)
+                SetStatus($"Downloading Mon {monitorIdx + 1}...");
+                var downloaded = await _wallpaperService.DownloadWallpaperAsync(item.Id, item.Path);
+                if (!string.IsNullOrEmpty(downloaded) && File.Exists(downloaded))
                 {
-                    candidates = items;
+                    pathsToApply[monitorIdx] = downloaded;
+                    appliedRecords.Add((monitorIdx, item, downloaded));
                 }
             }
 
-            // Select item
-            WallhavenItem selectedItem;
-            if (_configService.Config.Random)
-            {
-                var rand = new Random();
-                selectedItem = candidates[rand.Next(candidates.Count)];
-            }
-            else
-            {
-                selectedItem = candidates[0];
-            }
-
-            Logger.Info($"Selected wallpaper: {selectedItem.Id} ({selectedItem.Resolution})");
-
-            SetStatus("Downloading...");
-            var downloadedPath = await _wallpaperService.DownloadWallpaperAsync(selectedItem.Id, selectedItem.Path);
-
-            if (string.IsNullOrEmpty(downloadedPath) || !File.Exists(downloadedPath))
+            if (pathsToApply.Count == 0)
             {
                 SetStatus("Download failed");
-                ErrorOccurred?.Invoke($"Failed to download wallpaper {selectedItem.Id}. Retrying next cycle.");
+                ErrorOccurred?.Invoke("Failed to download wallpapers for monitors.");
                 ResetCountdown(triggerIfExpired: false);
                 return false;
             }
 
-            SetStatus("Applying wallpaper...");
-            bool applied = _wallpaperService.SetDesktopWallpaper(downloadedPath, _configService.Config.MultiMonitorMode);
-
-            if (!applied)
+            SetStatus("Applying wallpapers...");
+            bool perApplied = _wallpaperService.SetDesktopWallpapersPerMonitor(pathsToApply);
+            if (!perApplied)
             {
                 SetStatus("Apply failed");
-                ErrorOccurred?.Invoke("Failed to set desktop wallpaper via Windows API.");
+                ErrorOccurred?.Invoke("Failed to apply per-monitor wallpapers via Windows API.");
                 ResetCountdown(triggerIfExpired: false);
                 return false;
             }
 
-            // Prune old cached wallpapers (preserves current)
-            _wallpaperService.PruneCache(_configService.Config.MaxCachedWallpapers, downloadedPath);
+            foreach (var (monitorIdx, item, path) in appliedRecords)
+            {
+                string key = monitorIdx.ToString();
+                _configService.State.AddUsedId(item.Id);
+                _configService.State.MonitorWallpaperPaths[key] = path;
+                _configService.State.MonitorWallpaperIds[key] = item.Id;
+                _configService.State.MonitorResolutions[key] = item.Resolution;
 
-            // Update state
-            _configService.State.AddUsedId(selectedItem.Id);
-            _configService.State.CurrentWallpaperId = selectedItem.Id;
-            _configService.State.CurrentWallpaperPath = downloadedPath;
-            _configService.State.CurrentResolution = selectedItem.Resolution;
+                if (monitorIdx == 0)
+                {
+                    _configService.State.CurrentWallpaperId = item.Id;
+                    _configService.State.CurrentWallpaperPath = path;
+                    _configService.State.CurrentResolution = item.Resolution;
+                }
+            }
+
             _configService.State.LastChanged = DateTime.Now;
             _configService.SaveState();
             _lastRotationAttempt = null;
 
-            // Reset interval countdown
+            _wallpaperService.PruneCache(_configService.Config.MaxCachedWallpapers, GetPreservedWallpaperPaths());
+
             ResetCountdown(triggerIfExpired: false);
-
             SetStatus(_configService.State.IsPaused ? "Paused" : "Running");
-            WallpaperChanged?.Invoke(selectedItem, downloadedPath);
-            Logger.Info($"Wallpaper successfully rotated to {selectedItem.Id}");
 
+            var primaryRecord = appliedRecords.FirstOrDefault(r => r.MonitorIndex == 0);
+            if (primaryRecord.Item != null)
+            {
+                WallpaperChanged?.Invoke(primaryRecord.Item, primaryRecord.Path);
+            }
+            else
+            {
+                var first = appliedRecords[0];
+                WallpaperChanged?.Invoke(first.Item, _configService.State.CurrentWallpaperPath);
+            }
             return true;
         }
         catch (Exception ex)

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text.Json.Serialization;
 
 namespace AnimeWallpaper.Models;
@@ -35,10 +36,15 @@ public class AppConfig
     public bool ShowNotifications { get; set; } = true;
 
     [JsonPropertyName("multiMonitorMode")]
-    public string MultiMonitorMode { get; set; } = "Span"; // "Span", "PerMonitor", "Duplicate"
+    public string MultiMonitorMode { get; set; } = "Span"; // "Span", "PerMonitor", "Duplicate", "PrimaryOnly"
+
+    [JsonPropertyName("monitorQueries")]
+    public Dictionary<string, string> MonitorQueries { get; set; } = new();
 
     public AppConfig Clone()
     {
-        return (AppConfig)MemberwiseClone();
+        var copy = (AppConfig)MemberwiseClone();
+        copy.MonitorQueries = new Dictionary<string, string>(MonitorQueries);
+        return copy;
     }
 }

@@ -22,6 +22,61 @@ public class IntervalOption
     public override string ToString() => DisplayName;
 }
 
+public class MultiMonitorOption
+{
+    public string Mode { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+
+    public override string ToString() => DisplayName;
+}
+
+public class MonitorItemViewModel : ViewModelBase
+{
+    private readonly Action<int, string> _onQueryChanged;
+    private readonly Func<int, Task> _onRotate;
+    private string _activeTitle = "Default";
+    private string _customQuery = string.Empty;
+
+    public int Index { get; }
+    public string Label { get; }
+    public ICommand RotateCommand { get; }
+
+    public string ActiveTitle
+    {
+        get => _activeTitle;
+        set => SetField(ref _activeTitle, value);
+    }
+
+    public string CustomQuery
+    {
+        get => _customQuery;
+        set
+        {
+            if (SetField(ref _customQuery, value))
+            {
+                _onQueryChanged(Index, value);
+            }
+        }
+    }
+
+    public MonitorItemViewModel(
+        int index,
+        string label,
+        string activeTitle,
+        string customQuery,
+        Action<int, string> onQueryChanged,
+        Func<int, Task> onRotate)
+    {
+        Index = index;
+        Label = label;
+        _activeTitle = activeTitle;
+        _customQuery = customQuery;
+        _onQueryChanged = onQueryChanged;
+        _onRotate = onRotate;
+        RotateCommand = new RelayCommand(async () => await _onRotate(Index));
+    }
+}
+
 public class MainViewModel : ViewModelBase
 {
     private readonly IConfigService _configService;
@@ -52,6 +107,17 @@ public class MainViewModel : ViewModelBase
     private int _maxCachedWallpapers = 20;
     private string _wallhavenApiKey = string.Empty;
     private bool _showNotifications = true;
+    private MultiMonitorOption _selectedMultiMonitorMode = null!;
+
+    public ObservableCollection<MultiMonitorOption> MultiMonitorOptions { get; } = new()
+    {
+        new MultiMonitorOption { Mode = "Span", DisplayName = "Span (Gabung Semua Monitor)" },
+        new MultiMonitorOption { Mode = "PerMonitor", DisplayName = "Individu (Tiap Monitor Beda)" },
+        new MultiMonitorOption { Mode = "Duplicate", DisplayName = "Duplicate (Semua Monitor Sama)" },
+        new MultiMonitorOption { Mode = "PrimaryOnly", DisplayName = "Single (Hanya Layar Utama)" }
+    };
+
+    public ObservableCollection<MonitorItemViewModel> MonitorItems { get; } = new();
 
     public ObservableCollection<IntervalOption> IntervalOptions { get; } = new()
     {
@@ -225,6 +291,25 @@ public class MainViewModel : ViewModelBase
         }
     }
 
+    public MultiMonitorOption SelectedMultiMonitorMode
+    {
+        get => _selectedMultiMonitorMode;
+        set
+        {
+            if (SetField(ref _selectedMultiMonitorMode, value) && value != null)
+            {
+                OnPropertyChanged(nameof(IsPerMonitorMode));
+                if (!string.Equals(_configService.Config.MultiMonitorMode, value.Mode, StringComparison.OrdinalIgnoreCase))
+                {
+                    UserNotification = $"Applying mode: {value.DisplayName}...";
+                    _ = ApplyMonitorModeAsync(value.Mode);
+                }
+            }
+        }
+    }
+
+    public bool IsPerMonitorMode => _selectedMultiMonitorMode?.Mode == "PerMonitor";
+
     #endregion
 
     #region Commands
@@ -298,7 +383,60 @@ public class MainViewModel : ViewModelBase
         _selectedInterval = IntervalOptions.FirstOrDefault(o => o.Minutes == cfg.IntervalMinutes)
                             ?? IntervalOptions[2]; // Default 30 min
 
+        _selectedMultiMonitorMode = MultiMonitorOptions.FirstOrDefault(m =>
+                                        string.Equals(m.Mode, cfg.MultiMonitorMode, StringComparison.OrdinalIgnoreCase))
+                                    ?? MultiMonitorOptions[0];
+
         _pauseButtonText = _configService.State.IsPaused ? "Resume" : "Pause";
+        RefreshMonitorItems();
+    }
+
+    private async Task ApplyMonitorModeAsync(string mode)
+    {
+        await _engine.SetMultiMonitorModeAsync(mode);
+        Application.Current?.Dispatcher.Invoke(() =>
+        {
+            RefreshMonitorItems();
+            UserNotification = $"Mode active: {mode}";
+        });
+    }
+
+    private void RefreshMonitorItems()
+    {
+        MonitorItems.Clear();
+        var labels = _wallpaperService.GetMonitorLabels();
+        var cfg = _configService.Config;
+        var st = _configService.State;
+
+        for (int i = 0; i < labels.Count; i++)
+        {
+            string key = i.ToString();
+            string activeTitle = st.MonitorWallpaperIds.TryGetValue(key, out var id) && !string.IsNullOrEmpty(id)
+                ? $"#{id}"
+                : (!string.IsNullOrEmpty(st.CurrentWallpaperId) ? $"#{st.CurrentWallpaperId}" : "Default");
+            string customQuery = cfg.MonitorQueries.TryGetValue(key, out var q) ? q : string.Empty;
+
+            MonitorItems.Add(new MonitorItemViewModel(
+                i,
+                labels[i],
+                activeTitle,
+                customQuery,
+                (idx, queryVal) =>
+                {
+                    string k = idx.ToString();
+                    if (string.IsNullOrWhiteSpace(queryVal))
+                        _configService.Config.MonitorQueries.Remove(k);
+                    else
+                        _configService.Config.MonitorQueries[k] = queryVal.Trim();
+                    _configService.SaveConfig();
+                },
+                async idx =>
+                {
+                    UserNotification = $"Updating Monitor {idx + 1}...";
+                    await _engine.RotateSingleMonitorAsync(idx);
+                    Application.Current?.Dispatcher.Invoke(RefreshMonitorItems);
+                }));
+        }
     }
 
     private void LoadInitialState()
@@ -366,9 +504,9 @@ public class MainViewModel : ViewModelBase
 
     private void ExecuteClearCache()
     {
-        _wallpaperService.ClearCache(_configService.State.CurrentWallpaperPath);
+        _wallpaperService.ClearCache(_engine.GetPreservedWallpaperPaths());
         UpdateCacheCount();
-        UserNotification = "Cache cleared (active wallpaper preserved).";
+        UserNotification = "Cache cleared (active wallpapers preserved).";
     }
 
     private void ExecuteOpenInBrowser()
@@ -448,6 +586,7 @@ public class MainViewModel : ViewModelBase
 
             UserNotification = $"Changed wallpaper to #{item.Id}";
             UpdateCacheCount();
+            RefreshMonitorItems();
         }));
     }
 

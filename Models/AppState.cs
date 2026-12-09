@@ -24,6 +24,15 @@ public class AppState
     [JsonPropertyName("isPaused")]
     public bool IsPaused { get; set; } = false;
 
+    [JsonPropertyName("monitorWallpaperPaths")]
+    public Dictionary<string, string> MonitorWallpaperPaths { get; set; } = new();
+
+    [JsonPropertyName("monitorWallpaperIds")]
+    public Dictionary<string, string> MonitorWallpaperIds { get; set; } = new();
+
+    [JsonPropertyName("monitorResolutions")]
+    public Dictionary<string, string> MonitorResolutions { get; set; } = new();
+
     public void AddUsedId(string id, int maxTracked = 200)
     {
         if (string.IsNullOrWhiteSpace(id)) return;

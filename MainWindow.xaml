@@ -502,6 +502,46 @@
                             <TextBox Grid.Column="2" Text="{Binding MinimumHeight, UpdateSourceTrigger=PropertyChanged}" />
                         </Grid>
 
+                        <!-- Multi-Monitor Mode -->
+                        <TextBlock Text="Multi-Monitor Mode" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding MultiMonitorOptions}"
+                                  SelectedItem="{Binding SelectedMultiMonitorMode}"
+                                  Margin="0,0,0,8" />
+
+                        <!-- Per-Monitor Controls (visible when PerMonitor / Individu mode is selected) -->
+                        <ItemsControl ItemsSource="{Binding MonitorItems}" Margin="0,0,0,8">
+                            <ItemsControl.Style>
+                                <Style TargetType="ItemsControl">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsPerMonitorMode}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ItemsControl.Style>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="#1E1E2C" CornerRadius="6" Padding="8" Margin="0,0,0,6">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="{Binding Label}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                                                <TextBlock Text="{Binding ActiveTitle}" FontSize="11" Foreground="{StaticResource AccentCyan}" HorizontalAlignment="Right" />
+                                            </Grid>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox Grid.Column="0" Text="{Binding CustomQuery, UpdateSourceTrigger=PropertyChanged}" ToolTip="Custom search tag for this monitor (leave empty to use global query)" />
+                                                <Button Grid.Column="1" Content="Next" Style="{StaticResource SecondaryBtn}" Margin="6,0,0,0" Command="{Binding RotateCommand}" />
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
                         <!-- Checkboxes Grid -->
                         <StackPanel Margin="0,2,0,6">
                             <CheckBox IsChecked="{Binding Random}" Content="Random wallpaper rotation" />
