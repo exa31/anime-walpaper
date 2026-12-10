@@ -596,12 +596,12 @@
                 <Border Background="#1E1E2C" CornerRadius="6" Padding="10,6" Margin="0,10,0,0">
                     <Border.Style>
                         <Style TargetType="Border">
-                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Setter Property="Visibility" Value="Visible" />
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding UserNotification}" Value="">
                                     <Setter Property="Visibility" Value="Collapsed" />
                                 </DataTrigger>
-                                <DataTrigger Binding="{Binding UserNotification, Converter={x:Null}}" Value="{x:Null}">
+                                <DataTrigger Binding="{Binding UserNotification}" Value="{x:Null}">
                                     <Setter Property="Visibility" Value="Collapsed" />
                                 </DataTrigger>
                             </Style.Triggers>

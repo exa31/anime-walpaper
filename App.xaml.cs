@@ -220,24 +220,30 @@ public partial class App : Application
 
     private void OnEngineStatusChanged(string status)
     {
-        if (_statusMenuItem != null)
+        Dispatcher.BeginInvoke(new Action(() =>
         {
-            _statusMenuItem.Text = $"● Status: {status}";
-        }
-        UpdatePauseMenuItemText();
+            if (_statusMenuItem != null)
+            {
+                _statusMenuItem.Text = $"● Status: {status}";
+            }
+            UpdatePauseMenuItemText();
+        }));
     }
 
     private void OnEngineWallpaperChanged(Models.WallhavenItem item, string filePath)
     {
-        if (_configService?.Config.ShowNotifications == true && _notifyIcon != null)
+        Dispatcher.BeginInvoke(new Action(() =>
         {
-            _notifyIcon.ShowBalloonTip(
-                3000,
-                "Anime Wallpaper Changed",
-                $"Wallpaper #{item.Id} ({item.Resolution}) is now your desktop background!",
-                ToolTipIcon.Info
-            );
-        }
+            if (_configService?.Config.ShowNotifications == true && _notifyIcon != null)
+            {
+                _notifyIcon.ShowBalloonTip(
+                    3000,
+                    "Anime Wallpaper Changed",
+                    $"Wallpaper #{item.Id} ({item.Resolution}) is now your desktop background!",
+                    ToolTipIcon.Info
+                );
+            }
+        }));
     }
 
     public void ExitApplication()

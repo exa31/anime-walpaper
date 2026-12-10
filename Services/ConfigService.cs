@@ -53,6 +53,7 @@ public class ConfigService : IConfigService
             {
                 var json = File.ReadAllText(ConfigFilePath);
                 Config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? new AppConfig();
+                Config.MonitorQueries ??= new();
                 Logger.Info("Loaded configuration from " + ConfigFilePath);
             }
             else
@@ -69,6 +70,10 @@ public class ConfigService : IConfigService
             {
                 var stateJson = File.ReadAllText(StateFilePath);
                 State = JsonSerializer.Deserialize<AppState>(stateJson, JsonOptions) ?? new AppState();
+                State.UsedWallpaperIds ??= new();
+                State.MonitorWallpaperPaths ??= new();
+                State.MonitorWallpaperIds ??= new();
+                State.MonitorResolutions ??= new();
                 Logger.Info($"Loaded state. Previously used IDs: {State.UsedWallpaperIds.Count}");
             }
             else

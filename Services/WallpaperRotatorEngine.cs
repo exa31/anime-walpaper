@@ -536,7 +536,7 @@ public class WallpaperRotatorEngine
             else
             {
                 var first = appliedRecords[0];
-                WallpaperChanged?.Invoke(first.Item, _configService.State.CurrentWallpaperPath);
+                WallpaperChanged?.Invoke(first.Item, first.Path);
             }
             return true;
         }

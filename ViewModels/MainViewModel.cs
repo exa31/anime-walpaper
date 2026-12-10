@@ -403,10 +403,27 @@ public class MainViewModel : ViewModelBase
 
     private void RefreshMonitorItems()
     {
-        MonitorItems.Clear();
         var labels = _wallpaperService.GetMonitorLabels();
         var cfg = _configService.Config;
         var st = _configService.State;
+
+        bool canUpdateInPlace = MonitorItems.Count == labels.Count &&
+                                Enumerable.Range(0, labels.Count).All(i => MonitorItems[i].Label == labels[i]);
+
+        if (canUpdateInPlace)
+        {
+            for (int i = 0; i < labels.Count; i++)
+            {
+                string key = i.ToString();
+                string activeTitle = st.MonitorWallpaperIds.TryGetValue(key, out var id) && !string.IsNullOrEmpty(id)
+                    ? $"#{id}"
+                    : (!string.IsNullOrEmpty(st.CurrentWallpaperId) ? $"#{st.CurrentWallpaperId}" : "Default");
+                MonitorItems[i].ActiveTitle = activeTitle;
+            }
+            return;
+        }
+
+        MonitorItems.Clear();
 
         for (int i = 0; i < labels.Count; i++)
         {

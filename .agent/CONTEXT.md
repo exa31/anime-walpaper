@@ -1,18 +1,22 @@
 # Konteks Proyek — Anime Wallpaper (`anime-walpaper`)
 
-Terakhir diperbarui: **2026-12-09 (MacBook)**
+Terakhir diperbarui: **2026-12-10 (PC Windows — Dual Monitor)**
 
 ## 1. Ringkasan Progres Terakhir
-- **Perbaikan penuh Multi-Monitor (macOS & Windows) — 4 Mode:**
-  - `Span` (Gabung Semua Monitor): pada macOS memotong gambar dengan rasio aspek seragam melintasi bounding box semua display agar sambungan layar presisi; pada Windows memakai `IDesktopWallpaper.SetPosition(Span)`.
-  - `PerMonitor` / **Individu** (Tiap Monitor Beda): tiap monitor mendapat wallpaper berbeda, mendukung query kustom per monitor (`monitorQueries`) dan tombol **Next** per monitor, serta langsung mengisi monitor lain dari cache lokal saat pindah mode agar tidak menunggu fetch kosong.
-  - `Duplicate` (Semua Monitor Sama): menerapkan wallpaper yang sama ke seluruh monitor aktif (`Fill`).
-  - `PrimaryOnly` / **Single** (Hanya Layar Utama): hanya mengganti wallpaper layar utama (index `0`).
-- **Automated Tests & Build:**
-  - macOS `swift test` lulus **6/6** (termasuk `testSpanCropRectsPreserveEqualAspectScaleAcrossDisplays` & `testBackwardCompatibleConfigDecodingWithoutMonitorQueries`).
-  - `/Applications/Anime Wallpaper.app` di MacBook sudah di-build ulang sebelumnya dengan perbaikan ini.
-  - `.github/workflows/ci.yml` diperbarui agar `windows-latest` juga memverifikasi kompilasi `AnimeWallpaper.csproj` (`dotnet build -c Release`) selain xUnit `AnimeWallpaper.Tests`.
-  - Rule sinkronisasi lintas perangkat (`.agent/rules/sync-context.md`) sudah ditambahkan dan di-track di Git.
+- **Pengujian & Perbaikan Langsung Multi-Monitor di Windows (2 Monitor 1920x1080):**
+  - **Bug Kritis Ditemukan & Diperbaiki:** `DesktopWallpaperCoClass` di `Services/WallpaperService.cs` sebelumnya memakai CLSID salah (`C2CF3116-...`), sehingga seluruh panggilan COM `IDesktopWallpaper` gagal dengan `REGDB_E_CLASSNOTREG (0x80040154)` dan membuat mode `PerMonitor` serta `PrimaryOnly` gagal total. Diperbaiki ke CLSID resmi Windows `C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD` + signature `Enable(bool)`.
+  - **Urutan Monitor Deterministik:** `GetActiveMonitors` & fallback `Screen.AllScreens` kini mengurutkan monitor utama (`Primary` / `Left == 0 && Top == 0`) selalu di indeks `0`, lalu berdasarkan koordinat `Left`, `Top`.
+  - **Perbaikan UI & Engine Windows:**
+    - `MainWindow.xaml`: banner notifikasi (`UserNotification`) sebelumnya default `Collapsed` sehingga tidak pernah tampil; diperbaiki menjadi `Visible` saat ada pesan.
+    - `Services/WallpaperRotatorEngine.cs`: `RotateSingleMonitorAsync` untuk monitor sekunder kini memancarkan `WallpaperChanged` dengan `first.Path` yang sesuai item barunya (tidak lagi mismatch dengan gambar monitor utama).
+    - `ViewModels/MainViewModel.cs`: `RefreshMonitorItems()` diperbarui in-place agar tidak memutus fokus saat mengetik custom query per monitor.
+    - `App.xaml.cs`: event `OnEngineStatusChanged` & `OnEngineWallpaperChanged` di-marshal ke UI thread via `Dispatcher.BeginInvoke`.
+    - `Services/ConfigService.cs`: null-guard untuk dictionary config/state saat membaca JSON versi lama.
+- **Automated Tests & Live Verification:**
+  - `dotnet build AnimeWallpaper.csproj -c Release`: **0 warning, 0 error** (memakai SDK `.NET 8.0.424` di `%USERPROFILE%\.dotnet\dotnet.exe`).
+  - `dotnet test tests/AnimeWallpaper.Tests -c Release`: lulus **37/37**.
+  - Live COM verification di dual-monitor Windows lulus penuh untuk keempat mode: **Span** (`Position=5`), **Duplicate** (`Position=4`, kedua layar sama), **PerMonitor/Individu** (`Position=4`, layar 1 & 2 berbeda), dan **PrimaryOnly/Single** (hanya layar utama berubah, layar 2 tetap), serta logika `WallpaperRotatorEngine` (custom query per monitor, anti-duplikat, cache preservation).
+  - macOS `swift test` sebelumnya lulus **6/6**.
 
 ## 2. File Utama yang Dikerjakan
 - **Windows (C# / WPF `.NET 8`):**
@@ -34,11 +38,9 @@ Terakhir diperbarui: **2026-12-09 (MacBook)**
 - **Zero Secrets:** Jangan pernah menyimpan Wallhaven API key, token, atau kredensial di file `.agent/CONTEXT.md` atau repo.
 
 ## 4. Error / Blocker yang Masih Terbuka
-- Verifikasi visual UI & COM `IDesktopWallpaper` secara langsung pada setup multi-monitor Windows fisik belum dicoba di PC Windows (validasi kompilasi & unit test berjalan lewat CI `windows-latest`).
-- Pengujian `tests/AnimeWallpaper.Tests` saat ini mereferensikan `linux/AnimeWallpaper.Linux.csproj`; unit test khusus logic Windows WPF/multi-monitor bisa ditambah di sesi berikutnya di PC Windows.
+- Catatan lingkungan lokal PC Windows: `C:\Program Files\dotnet\dotnet.exe` (urutan pertama di `PATH`) hanya berisi runtime tanpa SDK; SDK `.NET 8.0.424` berada di `%USERPROFILE%\.dotnet\dotnet.exe` (sudah ditangani otomatis oleh `scripts/build-release.ps1`).
+- Tidak ada blocker terbuka; seluruh 4 mode multi-monitor terverifikasi di macOS & Windows.
 
-## 5. Langkah Konkret Berikutnya (di PC Windows)
-1. Jalankan `git pull` di repo `anime-walpaper` pada PC Windows (rule `.agent/rules/sync-context.md` akan aktif otomatis).
-2. Jalankan aplikasi di Windows dengan 2+ monitor dan uji pergantian 4 mode: **Span**, **Individu (PerMonitor)** (termasuk custom query & tombol `Next` per monitor), **Duplicate**, dan **Single (PrimaryOnly)**.
-3. Jika diperlukan, tambahkan unit test khusus logika pemilihan wallpaper multi-monitor di `tests/AnimeWallpaper.Tests`.
-4. Perbarui `.agent/CONTEXT.md` setelah pengujian selesai.
+## 5. Langkah Konkret Berikutnya
+1. Jika ingin mempublikasikan installer/EXE rilis terbaru untuk pemakaian harian di Windows, jalankan `scripts/build-release.ps1` atau buat tag rilis baru.
+2. Opsional: tambah unit test khusus Windows WPF/multi-monitor di project test terpisah `net8.0-windows` untuk CI `windows-latest`.

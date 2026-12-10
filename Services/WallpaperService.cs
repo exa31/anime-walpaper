@@ -150,7 +150,7 @@ public class WallpaperService : IWallpaperService
         }
     }
 
-    [ComImport, Guid("C2CF3116-46EF-4F01-98EC-68422800DCEF")]
+    [ComImport, Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD")]
     private class DesktopWallpaperCoClass { }
 
     [ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B")]
@@ -187,7 +187,7 @@ public class WallpaperService : IWallpaperService
 
         void AdvanceSlideshow([MarshalAs(UnmanagedType.LPWStr)] string? monitorID, uint direction);
         uint GetStatus();
-        bool Enable();
+        void Enable([MarshalAs(UnmanagedType.Bool)] bool enable);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -230,7 +230,12 @@ public class WallpaperService : IWallpaperService
                 // Skip disconnected or inactive phantom monitor paths returned by IDesktopWallpaper
             }
         }
-        return result;
+        return result
+            .OrderByDescending(m => m.Rect.Left == 0 && m.Rect.Top == 0)
+            .ThenBy(m => m.Rect.Left)
+            .ThenBy(m => m.Rect.Top)
+            .ThenBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     public int GetMonitorCount()
@@ -276,7 +281,11 @@ public class WallpaperService : IWallpaperService
             if (desktopWallpaper != null) Marshal.ReleaseComObject(desktopWallpaper);
         }
 
-        var screens = System.Windows.Forms.Screen.AllScreens;
+        var screens = System.Windows.Forms.Screen.AllScreens
+            .OrderByDescending(s => s.Primary)
+            .ThenBy(s => s.Bounds.Left)
+            .ThenBy(s => s.Bounds.Top)
+            .ToList();
         return screens.Select((s, i) => $"Monitor {i + 1}: {s.Bounds.Width}x{s.Bounds.Height}{(s.Primary ? " (Utama)" : "")}").ToList();
     }
 
